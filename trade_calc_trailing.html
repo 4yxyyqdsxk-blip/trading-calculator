@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Trade Calculator + Trailing Stop (ATR)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 22px; max-width: 980px; }
+    h1 { font-size: 20px; margin: 0 0 10px; }
+    .tabs { display:flex; gap:10px; margin: 12px 0 18px; }
+    .tab { padding:10px 14px; border:1px solid #ddd; border-radius: 14px; cursor:pointer; user-select:none; }
+    .tab.active { background:#111; color:#fff; border-color:#111; }
+    .grid { display:grid; grid-template-columns: 240px 1fr; gap: 10px 12px; align-items:center; }
+    input, select { width:100%; padding:10px; border:1px solid #ccc; border-radius: 12px; }
+    .box { background:#f7f7f7; border:1px solid #eee; padding:14px; border-radius: 16px; margin-top: 16px; }
+    .row { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-bottom: 1px dashed #e6e6e6; }
+    .row:last-child { border-bottom: 0; }
+    .muted { color:#666; font-size: 13px; }
+    .btn { padding:10px 14px; border-radius: 14px; border:0; background:#111; color:#fff; cursor:pointer; width: 100%; }
+    .danger { color:#b00020; font-weight:600; }
+    .ok { color:#0a7a2d; font-weight:600; }
+    .two { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } .two { grid-template-columns: 1fr; } }
+    code { background:#fff; padding:2px 6px; border-radius:8px; border:1px solid #eee; }
+    .pill { display:inline-block; padding:4px 8px; border-radius:999px; border:1px solid #ddd; background:#fff; font-size:12px; }
+    .btnRow { display:flex; gap:10px; }
+  </style>
+</head>
+<body>
+
+<h1>Trade Calculator + Trailing Stop (ATR-based)</h1>
+<div class="muted">
+  Position sizing is risk-based. Trailing stop is volatility-based (ATR). Built for crypto perps / leveraged trades.
+</div>
+
+<div class="tabs">
+  <div class="tab active" id="tab1" onclick="showTab(1)">1) Position Size</div>
+  <div class="tab" id="tab2" onclick="showTab(2)">2) Trailing Stop</div>
+  <div class="tab" id="tab3" onclick="showTab(3)">3) Combined</div>
+</div>
+
+<!-- TAB 1 -->
+<div id="panel1">
+  <div class="two">
+    <div class="box">
+      <b>Inputs</b>
+      <div class="grid" style="margin-top:12px">
+        <label>Direction</label>
+        <select id="dir_ps">
+          <option value="long" selected>LONG</option>
+          <option value="short">SHORT</option>
+        </select>
+
+        <label>Account size (USDT)</label>
+        <input id="equity" type="number" step="any" value="1000">
+
+        <label>Risk per trade (%)</label>
+        <input id="riskPct" type="number" step="any" value="1">
+
+        <label>Entry price</label>
+        <input id="entry" type="number" step="any" value="0.006297">
+
+        <label>Stop price (hard SL)</label>
+        <input id="stop" type="number" step="any" value="0.005874">
+
+        <label>Leverage (optional)</label>
+        <input id="lev" type="number" step="any" value="8">
+
+        <label>Contract/Lot size (optional)</label>
+        <input id="lotSize" type="number" step="any" value="1">
+
+        <div></div>
+        <button class="btn" onclick="calcPosition()">Calculate Position</button>
+      </div>
+
+      <div class="muted" style="margin-top:10px">
+        <span class="danger">Important:</span> Hard stop = survival sizing. Trailing stop = profit protection.
+      </div>
+    </div>
+
+    <div class="box" id="out_ps">
+      <b>Outputs</b>
+      <div style="margin-top:12px">
+        <div class="row"><span>Risk $</span><span id="o_riskUsd">—</span></div>
+        <div class="row"><span>Stop distance (price)</span><span id="o_stopDist">—</span></div>
+        <div class="row"><span>Stop distance (%)</span><span id="o_stopPct">—</span></div>
+        <div class="row"><span>Position value (USDT)</span><span id="o_posUsd">—</span></div>
+        <div class="row"><span>Position size (coins)</span><span id="o_posCoins">—</span></div>
+        <div class="row"><span>Lots / contracts</span><span id="o_lots">—</span></div>
+        <div class="row"><span>Margin used (approx)</span><span id="o_margin">—</span></div>
+        <div class="row"><span>R multiple (Target optional)</span><span class="muted">Use Combined tab</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 2 -->
+<div id="panel2" style="display:none">
+  <div class="two">
+
+    <div class="box">
+      <b>Trailing Stop Inputs</b>
+
+      <!-- Binance Auto-fill -->
+      <div class="box" style="margin-top:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div style="font-weight:700;">Auto-fill from Binance (Price + ATR)</div>
+          <span class="pill" id="bn_tag">source: auto</span>
+        </div>
+
+        <div class="grid" style="margin-top:10px">
+          <label>Symbol</label>
+          <div>
+            <input id="bn_symbol" placeholder="BIGTIME or BIGTIMEUSDT or BIGTIME-USDT" value="BIGTIME"/>
+            <div class="muted" style="margin-top:6px">
+              You can type <code>BIGTIME</code> and it will try <code>BIGTIMEUSDT</code>.
+            </div>
+          </div>
+
+          <label>Timeframe</label>
+          <select id="bn_interval">
+            <option>1m</option><option>5m</option><option>15m</option><option>30m</option>
+            <option selected>1h</option><option>2h</option><option>4h</option><option>6h</option><option>12h</option>
+            <option>1d</option><option>1w</option>
+          </select>
+
+          <label>ATR Length</label>
+          <input id="bn_atrLen" type="number" value="14" min="2" max="200"/>
+
+          <label>Market type</label>
+          <select id="bn_market">
+            <option value="auto" selected>Auto (Spot → Futures)</option>
+            <option value="spot">Spot only</option>
+            <option value="futures">Futures only</option>
+          </select>
+
+          <label>Action</label>
+          <button class="btn" onclick="fetchBinanceAndFill()">Fetch from Binance</button>
+
+          <div></div>
+          <div class="muted" id="bn_status">—</div>
+        </div>
+
+        <div class="muted" style="margin-top:10px">
+          This avoids BloFin browser blocks. If a coin isn't on Binance, you’ll get a clear error.
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top:12px">
+        <label>Direction</label>
+        <select id="dir_ts">
+          <option value="long" selected>LONG</option>
+          <option value="short">SHORT</option>
+        </select>
+
+        <label>Price (current or entry)</label>
+        <input id="price_ts" type="number" step="any" value="0.006313">
+
+        <label>ATR(14)</label>
+        <input id="atr" type="number" step="any" value="0.000193">
+
+        <label>Mode</label>
+        <select id="mode">
+          <option value="auto" selected>Auto-pick k</option>
+          <option value="normal">Normal (trend)</option>
+          <option value="wicky">Wicky / manipulated</option>
+          <option value="custom">Custom k</option>
+        </select>
+
+        <label>Custom k (only if Custom)</label>
+        <input id="k_custom" type="number" step="any" value="2">
+
+        <label>Activation price (optional)</label>
+        <input id="activation" type="number" step="any" value="0.01343">
+
+        <label>Highest price since activation (LONG)</label>
+        <input id="hiSince" type="number" step="any" value="0.01343">
+
+        <label>Lowest price since activation (SHORT)</label>
+        <input id="loSince" type="number" step="any" value="0.01343">
+
+        <div></div>
+        <button class="btn" onclick="calcTrailing()">Calculate Trailing</button>
+      </div>
+
+      <div class="muted" style="margin-top:10px">
+        <b>Auto-pick logic:</b> chooses <code>k</code> from ATR% and switches to WICKY if candles look nasty.
+      </div>
+    </div>
+
+    <div class="box" id="out_ts">
+      <b>Trailing Stop Outputs</b>
+      <div style="margin-top:12px">
+        <div class="row"><span>ATR %</span><span id="o_atrPct">—</span></div>
+        <div class="row"><span>Chosen k</span><span id="o_k">—</span></div>
+        <div class="row"><span>Trail distance (price)</span><span id="o_trailDist">—</span></div>
+        <div class="row"><span>Trail stop % (Variance %)</span><span id="o_trailPct">—</span></div>
+        <div class="row"><span>Activation price</span><span id="o_act">—</span></div>
+        <div class="row"><span>Live trailing stop price</span><span id="o_liveStop">—</span></div>
+        <div class="row"><span>Status</span><span id="o_status">—</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB 3 -->
+<div id="panel3" style="display:none">
+  <div class="box">
+    <b>Combined: Position + Trailing + Target Planning</b>
+
+    <!-- NEW: Binance auto-fill for Combined tab -->
+    <div class="box" style="margin-top:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="font-weight:700;">Auto-fill Combined ATR from Binance</div>
+        <span class="pill" id="c_bn_tag">source: —</span>
+      </div>
+
+      <div class="grid" style="margin-top:10px;">
+        <label>Symbol</label>
+        <input id="c_symbol" placeholder="BIGTIME or BIGTIME-USDT" value="BIGTIME">
+
+        <label>Management timeframe</label>
+        <select id="c_interval">
+          <option>1m</option><option>5m</option><option>15m</option><option>30m</option>
+          <option selected>1h</option><option>2h</option><option>4h</option><option>6h</option><option>12h</option>
+          <option>1d</option><option>1w</option>
+        </select>
+
+        <label>ATR Length</label>
+        <input id="c_atrLen" type="number" value="14" min="2" max="200"/>
+
+        <label>Market type</label>
+        <select id="c_market">
+          <option value="auto" selected>Auto (Spot → Futures)</option>
+          <option value="spot">Spot only</option>
+          <option value="futures">Futures only</option>
+        </select>
+
+        <label>Action</label>
+        <div class="btnRow">
+          <button class="btn" style="width:50%;" onclick="copyFromTrailing()">Copy symbol from Trailing</button>
+          <button class="btn" style="width:50%;" onclick="fetchCombinedATR()">Fetch ATR</button>
+        </div>
+
+        <div></div>
+        <div class="muted" id="c_bn_status">—</div>
+      </div>
+      <div class="muted" style="margin-top:8px">
+        This fills <b>Current price</b>, <b>ATR</b> and sets <b>Mode</b> (Normal/Wicky).
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:12px">
+      <label>Account size (USDT)</label>
+      <input id="c_equity" type="number" step="any" value="1000">
+
+      <label>Risk per trade (%)</label>
+      <input id="c_riskPct" type="number" step="any" value="1">
+
+      <label>Direction</label>
+      <select id="c_dir">
+        <option value="long" selected>LONG</option>
+        <option value="short">SHORT</option>
+      </select>
+
+      <label>Entry price</label>
+      <input id="c_entry" type="number" step="any" value="0.006297">
+
+      <label>Hard stop price (initial SL)</label>
+      <input id="c_stop" type="number" step="any" value="0.005874">
+
+      <label>Target price (optional)</label>
+      <input id="c_target" type="number" step="any" value="0.017">
+
+      <label>Activation % of move (e.g. 0.66)</label>
+      <input id="c_actPct" type="number" step="any" value="0.66">
+
+      <label>Current price</label>
+      <input id="c_price" type="number" step="any" value="0.006313">
+
+      <label>ATR(14) on management timeframe</label>
+      <input id="c_atr" type="number" step="any" value="0.000193">
+
+      <label>Mode</label>
+      <select id="c_mode">
+        <option value="auto" selected>Auto-pick k</option>
+        <option value="normal">Normal</option>
+        <option value="wicky">Wicky</option>
+      </select>
+
+      <label>Leverage (optional)</label>
+      <input id="c_lev" type="number" step="any" value="8">
+
+      <div></div>
+      <button class="btn" onclick="calcCombined()">Calculate Combined</button>
+    </div>
+
+    <div class="box" style="margin-top:16px" id="out_comb">
+      <b>Outputs</b>
+      <div style="margin-top:12px">
+        <div class="row"><span>Position value (USDT)</span><span id="co_posUsd">—</span></div>
+        <div class="row"><span>Coins</span><span id="co_coins">—</span></div>
+        <div class="row"><span>Risk $</span><span id="co_riskUsd">—</span></div>
+        <div class="row"><span>Hard stop distance (%)</span><span id="co_slPct">—</span></div>
+        <div class="row"><span>Activation price</span><span id="co_act">—</span></div>
+        <div class="row"><span>Auto trailing stop %</span><span id="co_trailPct">—</span></div>
+        <div class="row"><span>Trail distance</span><span id="co_trailDist">—</span></div>
+        <div class="row"><span>R multiple to Target</span><span id="co_rMultiple">—</span></div>
+        <div class="row"><span>Margin used (approx)</span><span id="co_margin">—</span></div>
+      </div>
+      <div class="muted" style="margin-top:10px">
+        <span class="ok">Tip:</span> Hard stop = survival. Trailing = profit lock. Don’t confuse them.
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function showTab(n){
+    document.getElementById("panel1").style.display = (n===1) ? "block" : "none";
+    document.getElementById("panel2").style.display = (n===2) ? "block" : "none";
+    document.getElementById("panel3").style.display = (n===3) ? "block" : "none";
+    document.getElementById("tab1").classList.toggle("active", n===1);
+    document.getElementById("tab2").classList.toggle("active", n===2);
+    document.getElementById("tab3").classList.toggle("active", n===3);
+  }
+
+  function num(x){ return Number(x); }
+  function fmt(x){
+    if (!isFinite(x)) return "—";
+    if (Math.abs(x) < 1) return x.toFixed(6);
+    return x.toFixed(2);
+  }
+  function fmtPct(x){
+    if (!isFinite(x)) return "—";
+    return x.toFixed(2) + "%";
+  }
+
+  // Auto-picks k based on ATR%
+  function baseKFromAtrPct(atrPct){
+    if (atrPct < 1.0) return 1.5;
+    if (atrPct < 2.5) return 1.8;
+    if (atrPct < 4.0) return 2.0;
+    if (atrPct < 6.0) return 2.2;
+    return 2.5;
+  }
+  function pickK(mode, atrPct, customK){
+    if (mode === "custom") return customK;
+    if (mode === "normal") return 2.0;
+    if (mode === "wicky") return 2.5;
+    return baseKFromAtrPct(atrPct);
+  }
+
+  function calcPosition(){
+    const equity = num(document.getElementById("equity").value);
+    const riskPct = num(document.getElementById("riskPct").value) / 100;
+    const entry = num(document.getElementById("entry").value);
+    const stop = num(document.getElementById("stop").value);
+    const lev = Math.max(1, num(document.getElementById("lev").value));
+    const lotSize = Math.max(1e-12, num(document.getElementById("lotSize").value));
+
+    const riskUsd = equity * riskPct;
+    const stopDist = Math.abs(entry - stop);
+    const stopPct = (stopDist / entry) * 100;
+
+    const posCoins = riskUsd / stopDist;
+    const posUsd = posCoins * entry;
+
+    const lots = posCoins / lotSize;
+    const margin = posUsd / lev;
+
+    document.getElementById("o_riskUsd").textContent = riskUsd.toFixed(2);
+    document.getElementById("o_stopDist").textContent = fmt(stopDist);
+    document.getElementById("o_stopPct").textContent = fmtPct(stopPct);
+    document.getElementById("o_posUsd").textContent = posUsd.toFixed(2);
+    document.getElementById("o_posCoins").textContent = posCoins.toFixed(2);
+    document.getElementById("o_lots").textContent = lots.toFixed(2);
+    document.getElementById("o_margin").textContent = margin.toFixed(2);
+  }
+
+  function calcTrailing(){
+    const dir = document.getElementById("dir_ts").value;
+    const price = num(document.getElementById("price_ts").value);
+    const atr = num(document.getElementById("atr").value);
+    const mode = document.getElementById("mode").value;
+    const kCustom = num(document.getElementById("k_custom").value);
+    const activation = num(document.getElementById("activation").value);
+    const hiSince = num(document.getElementById("hiSince").value);
+    const loSince = num(document.getElementById("loSince").value);
+
+    const atrPct = (atr / price) * 100;
+    const k = pickK(mode, atrPct, kCustom);
+
+    const trailDist = k * atr;
+    const trailPct = (trailDist / price) * 100;
+
+    let liveStop = NaN;
+    if (dir === "long"){
+      liveStop = hiSince * (1 - (trailPct/100));
+    } else {
+      liveStop = loSince * (1 + (trailPct/100));
+    }
+
+    let status = "Trail active (if activation hit)";
+    if (isFinite(activation)){
+      if (dir === "long" && price < activation) status = "Not active yet (price below activation)";
+      if (dir === "short" && price > activation) status = "Not active yet (price above activation)";
+    }
+
+    document.getElementById("o_atrPct").textContent = fmtPct(atrPct);
+    document.getElementById("o_k").textContent = k.toFixed(2);
+    document.getElementById("o_trailDist").textContent = fmt(trailDist);
+    document.getElementById("o_trailPct").textContent = fmtPct(trailPct);
+    document.getElementById("o_act").textContent = fmt(activation);
+    document.getElementById("o_liveStop").textContent = fmt(liveStop);
+    document.getElementById("o_status").textContent = status;
+  }
+
+  function calcCombined(){
+    const equity = num(document.getElementById("c_equity").value);
+    const riskPct = num(document.getElementById("c_riskPct").value) / 100;
+    const dir = document.getElementById("c_dir").value;
+    const entry = num(document.getElementById("c_entry").value);
+    const stop = num(document.getElementById("c_stop").value);
+    const target = num(document.getElementById("c_target").value);
+    const actPct = num(document.getElementById("c_actPct").value);
+    const price = num(document.getElementById("c_price").value);
+    const atr = num(document.getElementById("c_atr").value);
+    const mode = document.getElementById("c_mode").value;
+    const lev = Math.max(1, num(document.getElementById("c_lev").value));
+
+    const riskUsd = equity * riskPct;
+    const slDist = Math.abs(entry - stop);
+    const slPct = (slDist / entry) * 100;
+    const coins = riskUsd / slDist;
+    const posUsd = coins * entry;
+    const margin = posUsd / lev;
+
+    let activation = NaN;
+    if (isFinite(target) && target > 0 && isFinite(actPct)){
+      if (dir === "long") activation = entry + actPct * (target - entry);
+      else activation = entry - actPct * (entry - target);
+    }
+
+    const atrPct = (atr / price) * 100;
+    let k;
+    if (mode === "normal") k = 2.0;
+    else if (mode === "wicky") k = 2.5;
+    else k = baseKFromAtrPct(atrPct);
+
+    const trailDist = k * atr;
+    const trailPct = (trailDist / price) * 100;
+
+    let rMult = NaN;
+    if (isFinite(target) && target > 0){
+      if (dir === "long") rMult = (target - entry) / slDist;
+      else rMult = (entry - target) / slDist;
+    }
+
+    document.getElementById("co_posUsd").textContent = posUsd.toFixed(2);
+    document.getElementById("co_coins").textContent = coins.toFixed(2);
+    document.getElementById("co_riskUsd").textContent = riskUsd.toFixed(2);
+    document.getElementById("co_slPct").textContent = fmtPct(slPct);
+    document.getElementById("co_act").textContent = fmt(activation);
+    document.getElementById("co_trailPct").textContent = fmtPct(trailPct);
+    document.getElementById("co_trailDist").textContent = fmt(trailDist);
+    document.getElementById("co_rMultiple").textContent = isFinite(rMult) ? rMult.toFixed(2) + "R" : "—";
+    document.getElementById("co_margin").textContent = margin.toFixed(2);
+  }
+
+  // ==========================
+  // Binance Fetch (Spot + Futures fallback)
+  // ==========================
+  const BINANCE_SPOT = "https://api.binance.com";
+  const BINANCE_FUT = "https://fapi.binance.com";
+
+  function normalizeBinanceSymbol(raw){
+    let s = (raw || "").trim().toUpperCase();
+    if (!s) return "";
+    s = s.replaceAll("-", "").replaceAll("_", "").replaceAll("/", "");
+    if (!s.endsWith("USDT")) s = s + "USDT";
+    return s;
+  }
+
+  // Wilder ATR (RMA)
+  function calcATR_Wilder(candles, length){
+    if (!candles || candles.length < length + 2) return NaN;
+    let trs = [];
+    for (let i = 1; i < candles.length; i++){
+      const h = candles[i].high;
+      const l = candles[i].low;
+      const prevC = candles[i-1].close;
+      const tr = Math.max(h - l, Math.abs(h - prevC), Math.abs(l - prevC));
+      trs.push(tr);
+    }
+    let atr = 0;
+    for (let i = 0; i < length; i++) atr += trs[i];
+    atr /= length;
+    for (let i = length; i < trs.length; i++){
+      atr = ((atr * (length - 1)) + trs[i]) / length;
+    }
+    return atr;
+  }
+
+  function isWicky(candles, lookback = 20){
+    const n = Math.min(lookback, candles.length);
+    if (n < 5) return false;
+    let wickSum = 0, bodySum = 0;
+    for (let i = candles.length - n; i < candles.length; i++){
+      const o = candles[i].open;
+      const c = candles[i].close;
+      const h = candles[i].high;
+      const l = candles[i].low;
+      const body = Math.abs(c - o);
+      const wick = (h - Math.max(o,c)) + (Math.min(o,c) - l);
+      wickSum += wick;
+      bodySum += body;
+    }
+    const ratio = wickSum / Math.max(bodySum, 1e-12);
+    return ratio > 1.8;
+  }
+
+  async function fetchJson(url){
+    const r = await fetch(url);
+    const t = await r.text();
+    let j;
+    try { j = JSON.parse(t); } catch { j = t; }
+    if (!r.ok) {
+      const msg = (j && j.msg) ? j.msg : (typeof j === "string" ? j : "Request failed");
+      throw new Error(msg);
+    }
+    return j;
+  }
+
+  async function fetchSpot(symbol, interval, limit){
+    const priceUrl = `${BINANCE_SPOT}/api/v3/ticker/price?symbol=${encodeURIComponent(symbol)}`;
+    const kUrl = `${BINANCE_SPOT}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const [p, k] = await Promise.all([fetchJson(priceUrl), fetchJson(kUrl)]);
+    const price = num(p.price);
+    const candles = k.map(r => ({
+      open: num(r[1]), high: num(r[2]), low: num(r[3]), close: num(r[4])
+    }));
+    return { price, candles, source: "Spot" };
+  }
+
+  async function fetchFutures(symbol, interval, limit){
+    const mpUrl = `${BINANCE_FUT}/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`;
+    const kUrl = `${BINANCE_FUT}/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const [mp, k] = await Promise.all([fetchJson(mpUrl), fetchJson(kUrl)]);
+    const price = num(mp.markPrice);
+    const candles = k.map(r => ({
+      open: num(r[1]), high: num(r[2]), low: num(r[3]), close: num(r[4])
+    }));
+    return { price, candles, source: "Futures" };
+  }
+
+  async function fetchBinance(symbolRaw, interval, atrLen, market){
+    const symbol = normalizeBinanceSymbol(symbolRaw);
+    const limit = Math.max(atrLen * 6, 200);
+    if (!symbol) throw new Error("Empty symbol");
+    if (market === "spot") return await fetchSpot(symbol, interval, limit);
+    if (market === "futures") return await fetchFutures(symbol, interval, limit);
+
+    // auto
+    try {
+      return await fetchSpot(symbol, interval, limit);
+    } catch {
+      return await fetchFutures(symbol, interval, limit);
+    }
+  }
+
+  async function fetchBinanceAndFill(){
+    const status = document.getElementById("bn_status");
+    const tag = document.getElementById("bn_tag");
+    const raw = document.getElementById("bn_symbol").value;
+    const interval = document.getElementById("bn_interval").value;
+    const atrLen = parseInt(document.getElementById("bn_atrLen").value || "14", 10);
+    const market = document.getElementById("bn_market").value;
+
+    status.textContent = `Fetching ${normalizeBinanceSymbol(raw)} (${interval})...`;
+    tag.textContent = "source: loading...";
+
+    try {
+      const { price, candles, source } = await fetchBinance(raw, interval, atrLen, market);
+      const atr = calcATR_Wilder(candles, atrLen);
+      if (!isFinite(atr)) throw new Error("ATR calc failed (not enough candle data).");
+
+      const wicky = isWicky(candles, 20);
+      const k = wicky ? 2.5 : 2.0;
+      const trailPct = ((k * atr) / price) * 100;
+
+      document.getElementById("price_ts").value = price.toFixed(8);
+      document.getElementById("atr").value = atr.toFixed(8);
+      document.getElementById("mode").value = wicky ? "wicky" : "normal";
+
+      const actVal = num(document.getElementById("activation").value);
+      if (isFinite(actVal)){
+        document.getElementById("hiSince").value = actVal.toFixed(8);
+        document.getElementById("loSince").value = actVal.toFixed(8);
+      }
+
+      calcTrailing();
+
+      status.textContent = `✅ ${source} OK | ATR(${atrLen})=${atr.toFixed(8)} | ${wicky ? "WICKY (2.5×)" : "NORMAL (2.0×)"} → Trail ≈ ${trailPct.toFixed(2)}%`;
+      tag.textContent = `source: ${source}`;
+    } catch (err) {
+      status.textContent = `❌ Error: ${err.message} (symbol might not exist on Binance Spot/Futures)`;
+      tag.textContent = "source: error";
+      console.error(err);
+    }
+  }
+
+  // NEW: Combined tab auto-fill
+  function copyFromTrailing(){
+    const s = document.getElementById("bn_symbol").value.trim();
+    if (s) document.getElementById("c_symbol").value = s;
+    document.getElementById("c_bn_status").textContent = "Copied symbol from Trailing tab ✅";
+  }
+
+  async function fetchCombinedATR(){
+    const status = document.getElementById("c_bn_status");
+    const tag = document.getElementById("c_bn_tag");
+
+    const symbol = document.getElementById("c_symbol").value;
+    const interval = document.getElementById("c_interval").value;
+    const atrLen = parseInt(document.getElementById("c_atrLen").value || "14", 10);
+    const market = document.getElementById("c_market").value;
+
+    status.textContent = `Fetching ${normalizeBinanceSymbol(symbol)} (${interval})...`;
+    tag.textContent = "source: loading...";
+
+    try {
+      const { price, candles, source } = await fetchBinance(symbol, interval, atrLen, market);
+      const atr = calcATR_Wilder(candles, atrLen);
+      if (!isFinite(atr)) throw new Error("ATR calc failed (not enough candle data).");
+
+      const wicky = isWicky(candles, 20);
+
+      // Fill Combined fields
+      document.getElementById("c_price").value = price.toFixed(8);
+      document.getElementById("c_atr").value = atr.toFixed(8);
+      document.getElementById("c_mode").value = wicky ? "wicky" : "normal";
+
+      status.textContent = `✅ ${source} OK | ATR(${atrLen})=${atr.toFixed(8)} | Mode: ${wicky ? "Wicky" : "Normal"} (TF=${interval})`;
+      tag.textContent = `source: ${source}`;
+
+      // Optional: auto-run combined calc after fetch
+      calcCombined();
+
+    } catch (err) {
+      status.textContent = `❌ Error: ${err.message} (symbol might not exist on Binance Spot/Futures)`;
+      tag.textContent = "source: error";
+      console.error(err);
+    }
+  }
+
+  // initial calc
+  calcPosition();
+  calcTrailing();
+  calcCombined();
+</script>
+
+</body>
+</html>
